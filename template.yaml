@@ -1,0 +1,160 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: DuskGuard walking escort
+Parameters:
+  FrontendOrigin:
+    Type: String
+    AllowedPattern: 'https://[a-zA-Z0-9.-]+'
+  RoutingKeyPath:
+    Type: String
+    Default: /duskguard/ors
+    AllowedPattern: '/[a-zA-Z0-9_./-]+'
+Resources:
+  Pool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+  Client:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref Pool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+  Data:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 30
+        ThrottlingRateLimit: 12
+      CorsConfiguration:
+        AllowOrigins: [!Ref FrontendOrigin]
+        AllowHeaders: [Authorization, Content-Type]
+        AllowMethods: [POST, OPTIONS]
+      Auth:
+        DefaultAuthorizer: Traveller
+        Authorizers:
+          Traveller:
+            IdentitySource: '$request.header.Authorization'
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${Pool}
+              audience: [!Ref Client]
+  Service:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: app.handler
+      Runtime: python3.12
+      Timeout: 25
+      MemorySize: 512
+      Environment:
+        Variables:
+          TABLE: !Ref Data
+          ORIGIN: !Ref FrontendOrigin
+          KEY_PATH: !Ref RoutingKeyPath
+          MACHINE: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-escort
+          TOPIC_PREFIX: !Sub arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt Data.Arn
+            - Effect: Allow
+              Action: [sns:ListSubscriptionsByTopic, sns:Publish]
+              Resource: !Sub arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-*
+            - Effect: Allow
+              Action: states:StartExecution
+              Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-escort
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RoutingKeyPath}
+      Events:
+        Journey:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /journey, Method: POST}
+        Incident:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /incident
+            Method: POST
+            Auth: {Authorizer: NONE}
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${Service}
+      RetentionInDays: 7
+  Escort:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ${AWS::StackName}-escort
+      Type: STANDARD
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref Service
+      Definition:
+        StartAt: Wait
+        TimeoutSeconds: 86400
+        States:
+          Wait:
+            Type: Wait
+            Seconds: 15
+            Next: Inspect
+          Inspect:
+            Type: Task
+            Resource: !GetAtt Service.Arn
+            Parameters:
+              user.$: $.user
+              id.$: $.id
+            ResultPath: $.result
+            Retry:
+              - ErrorEquals: [States.ALL]
+                IntervalSeconds: 2
+                BackoffRate: 2
+                MaxDelaySeconds: 30
+                MaxAttempts: 100
+            Next: Finished
+          Finished:
+            Type: Choice
+            Choices:
+              - {Variable: $.result.done, BooleanEquals: true, Next: End}
+            Default: Wait
+          End:
+            Type: Succeed
+  Failures:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions:
+        - {Name: StateMachineArn, Value: !Ref Escort}
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
+  PoolId:
+    Value: !Ref Pool
+  ClientId:
+    Value: !Ref Client
+  Workflow:
+    Value: !Ref Escort
