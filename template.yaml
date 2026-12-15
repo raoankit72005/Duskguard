@@ -14,7 +14,7 @@ Resources:
     Type: AWS::Cognito::UserPool
     Properties:
       AdminCreateUserConfig:
-        AllowAdminCreateUserOnly: true
+        AllowAdminCreateUserOnly: false
       UsernameAttributes: [email]
       AutoVerifiedAttributes: [email]
       Policies:
@@ -75,8 +75,8 @@ Resources:
               Action: [dynamodb:GetItem, dynamodb:PutItem]
               Resource: !GetAtt Data.Arn
             - Effect: Allow
-              Action: [sns:ListSubscriptionsByTopic, sns:Publish]
-              Resource: !Sub arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-*
+              Action: [sns:ListSubscriptionsByTopic, sns:Publish, sns:CreateTopic, sns:Subscribe, sns:DeleteTopic]
+              Resource: !Sub arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-contact-*
             - Effect: Allow
               Action: states:StartExecution
               Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-escort

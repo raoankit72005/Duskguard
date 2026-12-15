@@ -65,7 +65,7 @@ class Demo(BaseHTTPRequestHandler):
                     case = d["case"]
                     if case == "Stop":
                         beat(a)
-                        for _ in range(10):
+                        for _ in range(s["settings"]["stop"] * 3):
                             shift += 20
                             beat(a)
                     if case == "Deviation":
@@ -75,7 +75,33 @@ class Demo(BaseHTTPRequestHandler):
                     if case == "Offline":
                         shift += 80
                     if case == "Missed check":
-                        shift += max(0, s.get("deadline", s["eta"] + 120) - now() + 1)
+                        due = (
+                            s["deadline"]
+                            if s["state"] == "check"
+                            else s["nextCheck"] + s["settings"]["response"] * 60
+                        )
+                        shift += max(0, due - now() + 1)
+                    if case == "Skip pause":
+                        shift += max(0, s["pauseUntil"] - now() + 1)
+                    if case == "No acknowledgement":
+                        shift += max(0, s["backupAt"] - now() + 1)
+                    if case == "Hazard":
+                        beat(s["last"])
+                        path = s["route"]["path"]
+                        app.handle(
+                            "neighbor",
+                            dict(
+                                action="report",
+                                kind="Broken light",
+                                point=path[len(path) // 2],
+                            ),
+                            now(),
+                        )
+                    if case == "Walk":
+                        path = s["route"]["path"]
+                        shift += 20
+                        p = s["last"]
+                        beat([x + (y - x) * 0.08 for x, y in zip(p, path[1])])
                     d = dict(action="tick", id=s["id"])
                 result = app.handle("demo", d, now(), self.path == "/incident")
         except Exception as exc:

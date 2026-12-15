@@ -66,3 +66,19 @@ export async function request(body, incident, attempts = 2) {
   if (!res.ok) throw Error(data.error || data.message || "Request failed");
   return data;
 }
+
+export function signUp(email, password) {
+  return new Promise((resolve, reject) =>
+    pool.signUp(email.trim(), password, [], [], (e, r) =>
+      e ? reject(e) : resolve(r),
+    ),
+  );
+}
+export function verify(email, code) {
+  const user = new CognitoUser({ Username: email.trim(), Pool: pool });
+  return new Promise((resolve, reject) =>
+    user.confirmRegistration(code.trim(), false, (e, r) =>
+      e ? reject(e) : resolve(r),
+    ),
+  );
+}
